@@ -44,7 +44,7 @@
   let selectedSigId = null;       // library signature currently "active"
   let overlays = [];
   let selectedId = null;
-  let signaturePlacementActive = false;
+  let placementMode = null;
   let nextOverlayId = 1;
   let nextSigId = 1;
   const SIGNATURE_DRAG_TYPE = 'application/x-pdf-signer-signature';
@@ -175,9 +175,9 @@
     els.updateDateBtn.addEventListener('click', updateSelectedDate);
     els.deleteSelectedBtn.addEventListener('click', deleteSelected);
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && signaturePlacementActive) {
-        setSignaturePlacement(false);
-        setStatus('Signature placement cancelled');
+      if (e.key === 'Escape' && placementMode) {
+        setPlacementMode(null);
+        setStatus('Placement cancelled');
       }
     });
 
@@ -262,7 +262,7 @@
     signatureLibrary = signatureLibrary.filter(s => s.id !== id);
     if (selectedSigId === id) {
       selectedSigId = null;
-      if (signaturePlacementActive) setSignaturePlacement(false);
+      if (placementMode === 'signature') setPlacementMode(null);
     }
     saveSignaturesToStorage();
     renderSignatureLibrary();
@@ -402,8 +402,12 @@
       wrapper.style.width = viewport.width + 'px';
       wrapper.style.height = viewport.height + 'px';
       wrapper.addEventListener('click', (e) => {
-        if (!signaturePlacementActive || e.target.closest('.overlay-item')) return;
-        placeSignatureAt(wrapper, e.clientX, e.clientY, selectedSigId);
+        if (!placementMode || e.target.closest('.overlay-item')) return;
+        if (placementMode === 'signature') {
+          placeSignatureAt(wrapper, e.clientX, e.clientY, selectedSigId);
+        } else {
+          placeDateAt(wrapper, e.clientX, e.clientY);
+        }
       });
       wrapper.addEventListener('dragover', (e) => {
         if (Array.from(e.dataTransfer.types).includes(SIGNATURE_DRAG_TYPE)) {
@@ -631,9 +635,9 @@
      ADD / UPDATE
      ============================================================ */
   function addSignatureOverlay() {
-    if (signaturePlacementActive) {
-      setSignaturePlacement(false);
-      setStatus('Signature placement cancelled');
+    if (placementMode === 'signature') {
+      setPlacementMode(null);
+      setStatus('Placement cancelled');
       return;
     }
     if (signatureLibrary.length === 0) {
@@ -653,16 +657,20 @@
     }
 
     renderSignatureLibrary();
-    setSignaturePlacement(true);
+    setPlacementMode('signature');
     setStatus('Click any page to place the signature. Press Esc to cancel.');
   }
 
-  function setSignaturePlacement(active) {
-    signaturePlacementActive = active;
-    els.addSignatureBtn.setAttribute('aria-pressed', String(active));
-    els.addSignatureBtn.textContent = active ? 'Click a page…' : '+ Signature';
+  function setPlacementMode(mode) {
+    placementMode = mode;
+    const placingSignature = mode === 'signature';
+    const placingDate = mode === 'date';
+    els.addSignatureBtn.setAttribute('aria-pressed', String(placingSignature));
+    els.addSignatureBtn.textContent = placingSignature ? 'Click a page…' : '+ Signature';
+    els.addDateBtn.setAttribute('aria-pressed', String(placingDate));
+    els.addDateBtn.textContent = placingDate ? 'Click a page…' : '+ Date';
     els.pagesContainer.querySelectorAll('.page-wrapper').forEach((wrapper) => {
-      wrapper.style.cursor = active ? 'crosshair' : '';
+      wrapper.style.cursor = mode ? 'crosshair' : '';
     });
   }
 
@@ -700,23 +708,46 @@
   }
 
   function addDateOverlay() {
+    if (placementMode === 'date') {
+      setPlacementMode(null);
+      setStatus('Placement cancelled');
+      return;
+    }
     if (!pdfDoc || pdfPages.length === 0) {
       showError('Load a PDF first.');
       return;
     }
+    setPlacementMode('date');
+    setStatus('Click any page to place the date. Press Esc to cancel.');
+  }
+
+  function placeDateAt(wrapper, clientX, clientY) {
+    const pageIndex = Number(wrapper.dataset.pageIndex);
+    const page = pdfPages[pageIndex];
+    if (!page) return;
+
     const text = els.dateTextInput.value.trim() || '2025-01-01';
     const font = els.dateFontSelect ? els.dateFontSelect.value : 'Helvetica';
     const fontSize = parseFloat(els.dateFontSizeInput.value) || 16;
-    const w = 120;
-    const h = Math.max(30, fontSize * 1.6);
-    const page = pdfPages[0];
+    const w = Math.min(120, page.width);
+    const h = Math.min(Math.max(30, fontSize * 1.6), page.height);
+    const scale = parseFloat(wrapper.dataset.scale);
+    const bounds = wrapper.getBoundingClientRect();
+    const x = Math.max(0, Math.min(
+      (clientX - bounds.left - (w * scale) / 2) / scale,
+      page.width - w
+    ));
+    const y = Math.max(0, Math.min(
+      page.height - (clientY - bounds.top + (h * scale) / 2) / scale,
+      page.height - h
+    ));
 
     const ov = {
       id: nextOverlayId++,
       type: 'date',
-      pageIndex: 0,
-      x: round2(Math.max(10, page.width - w - 40)),
-      y: 100,
+      pageIndex,
+      x: round2(x),
+      y: round2(y),
       width: w,
       height: round2(h),
       text,
@@ -724,8 +755,7 @@
       fontSize,
     };
     overlays.push(ov);
-    const wrapper = getPageWrapper(0);
-    if (wrapper) createOverlayDOM(ov, wrapper);
+    createOverlayDOM(ov, wrapper);
     selectOverlay(ov.id);
   }
 
