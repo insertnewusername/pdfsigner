@@ -44,8 +44,10 @@
   let selectedSigId = null;       // library signature currently "active"
   let overlays = [];
   let selectedId = null;
+  let signaturePlacementActive = false;
   let nextOverlayId = 1;
   let nextSigId = 1;
+  const SIGNATURE_DRAG_TYPE = 'application/x-pdf-signer-signature';
 
   /* ---------- DOM refs ---------- */
   const els = {};
@@ -172,6 +174,12 @@
     els.applySigSizeBtn.addEventListener('click', applySigSizeToSelected);
     els.updateDateBtn.addEventListener('click', updateSelectedDate);
     els.deleteSelectedBtn.addEventListener('click', deleteSelected);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && signaturePlacementActive) {
+        setSignaturePlacement(false);
+        setStatus('Signature placement cancelled');
+      }
+    });
 
     // Save width/height immediately if the user manually types in the inputs
     els.sigWidthInput.addEventListener('change', () => saveSettings(els.sigWidthInput.value, els.sigHeightInput.value));
@@ -215,6 +223,11 @@
       thumb.className = 'sig-thumb' + (sig.id === selectedSigId ? ' selected' : '');
       thumb.dataset.sigId = sig.id;
       thumb.title = sig.name;
+      thumb.draggable = true;
+      thumb.addEventListener('dragstart', (e) => {
+        e.dataTransfer.setData(SIGNATURE_DRAG_TYPE, String(sig.id));
+        e.dataTransfer.effectAllowed = 'copy';
+      });
 
       const img = document.createElement('img');
       img.src = sig.dataUrl;
@@ -247,7 +260,10 @@
 
   function removeSignature(id) {
     signatureLibrary = signatureLibrary.filter(s => s.id !== id);
-    if (selectedSigId === id) selectedSigId = null;
+    if (selectedSigId === id) {
+      selectedSigId = null;
+      if (signaturePlacementActive) setSignaturePlacement(false);
+    }
     saveSignaturesToStorage();
     renderSignatureLibrary();
   }
@@ -385,6 +401,25 @@
       wrapper.dataset.origHeight = pageInfo.height;
       wrapper.style.width = viewport.width + 'px';
       wrapper.style.height = viewport.height + 'px';
+      wrapper.addEventListener('click', (e) => {
+        if (!signaturePlacementActive || e.target.closest('.overlay-item')) return;
+        placeSignatureAt(wrapper, e.clientX, e.clientY, selectedSigId);
+      });
+      wrapper.addEventListener('dragover', (e) => {
+        if (Array.from(e.dataTransfer.types).includes(SIGNATURE_DRAG_TYPE)) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+        }
+      });
+      wrapper.addEventListener('drop', (e) => {
+        const sigId = Number(e.dataTransfer.getData(SIGNATURE_DRAG_TYPE));
+        if (!sigId || !getSigById(sigId)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        selectedSigId = sigId;
+        renderSignatureLibrary();
+        placeSignatureAt(wrapper, e.clientX, e.clientY, sigId);
+      });
 
       const dpr = window.devicePixelRatio || 1;
       const canvas = document.createElement('canvas');
@@ -596,6 +631,11 @@
      ADD / UPDATE
      ============================================================ */
   function addSignatureOverlay() {
+    if (signaturePlacementActive) {
+      setSignaturePlacement(false);
+      setStatus('Signature placement cancelled');
+      return;
+    }
     if (signatureLibrary.length === 0) {
       showError('Add a signature PNG first.');
       return;
@@ -612,27 +652,50 @@
       return;
     }
 
-    const sig = getSigById(selectedSigId);
-    if (!sig) return;
+    renderSignatureLibrary();
+    setSignaturePlacement(true);
+    setStatus('Click any page to place the signature. Press Esc to cancel.');
+  }
 
-    // Use the saved dimensions from the inputs
-    const w = parseFloat(els.sigWidthInput.value) || 150;
-    const h = parseFloat(els.sigHeightInput.value) || 60;
-    
-    const page = pdfPages[0];
+  function setSignaturePlacement(active) {
+    signaturePlacementActive = active;
+    els.addSignatureBtn.setAttribute('aria-pressed', String(active));
+    els.addSignatureBtn.textContent = active ? 'Click a page…' : '+ Signature';
+    els.pagesContainer.querySelectorAll('.page-wrapper').forEach((wrapper) => {
+      wrapper.style.cursor = active ? 'crosshair' : '';
+    });
+  }
+
+  function placeSignatureAt(wrapper, clientX, clientY, sigId) {
+    const sig = getSigById(sigId);
+    const pageIndex = Number(wrapper.dataset.pageIndex);
+    const page = pdfPages[pageIndex];
+    if (!sig || !page) return;
+
+    const scale = parseFloat(wrapper.dataset.scale);
+    const bounds = wrapper.getBoundingClientRect();
+    const w = Math.min(parseFloat(els.sigWidthInput.value) || 150, page.width);
+    const h = Math.min(parseFloat(els.sigHeightInput.value) || 60, page.height);
+    const x = Math.max(0, Math.min(
+      (clientX - bounds.left - (w * scale) / 2) / scale,
+      page.width - w
+    ));
+    const y = Math.max(0, Math.min(
+      page.height - (clientY - bounds.top + (h * scale) / 2) / scale,
+      page.height - h
+    ));
     const ov = {
       id: nextOverlayId++,
       type: 'signature',
-      pageIndex: 0,
-      x: round2(Math.max(10, page.width - w - 40)),
-      y: 40,
+      pageIndex,
+      x: round2(x),
+      y: round2(y),
       width: w,
       height: h,
       sigId: sig.id,
     };
     overlays.push(ov);
-    const wrapper = getPageWrapper(0);
-    if (wrapper) createOverlayDOM(ov, wrapper);
+    createOverlayDOM(ov, wrapper);
     selectOverlay(ov.id);
   }
 
